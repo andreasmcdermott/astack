@@ -1,0 +1,123 @@
+"""Wait for an open PR to change head or close. Print its current state as JSON."""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+EVENTS = "com.github.pull_request.head.changed.v1,com.github.pull_request.state.changed.v1"
+
+
+def read_json(command, timeout=45):
+    # gh prints a polling hint on stderr even after a successful read.
+    for attempt in range(3):
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True, text=True, check=True, timeout=timeout,
+            )
+            return json.loads(result.stdout)
+        except (subprocess.SubprocessError, ValueError) as error:
+            print(getattr(error, "stderr", None) or str(error), file=sys.stderr, flush=True)
+            if attempt == 2:
+                raise
+            time.sleep(30 * (attempt + 1))
+
+
+def read_state(url):
+    pr = read_json(["gh", "pr", "view", url, "--json", "state,headRefOid"])
+    if pr["state"] in ("CLOSED", "MERGED"):
+        return pr
+    if pr["state"] != "OPEN" or not pr.get("headRefOid"):
+        raise ValueError("GitHub returned an incomplete PR state")
+    return pr
+
+
+def changed_state(url, reviewed_sha):
+    pr = read_state(url)
+    if pr["state"] != "OPEN" or pr["headRefOid"] != reviewed_sha:
+        return pr
+
+
+def listen(url, events, timeout, check):
+    command = [
+        "gh", "event", "listen", "--resource", url, "--event", events,
+        "--follow", "--timeout", timeout,
+    ]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True) as stream:
+        try:
+            for line in stream.stdout:
+                # gh emits an attachment notice on initial connection and reconnect.
+                if line.startswith(("Listening for events", "{")):
+                    pr = check()
+                    if pr:
+                        return pr, False
+            return None, stream.wait() == 8  # Normal --timeout expiration.
+        finally:
+            if stream.poll() is None:
+                stream.terminate()
+
+
+def wait_for_change(url, events, timeout, check):
+    retry_stream_at = 0
+    while True:
+        pr = check()
+        if pr:
+            return pr
+        if time.monotonic() >= retry_stream_at:
+            pr, timed_out = listen(url, events, timeout, check)
+            if pr:
+                return pr
+            if timed_out:
+                continue
+            print("Event stream unavailable. Polling every 60 seconds.", file=sys.stderr,
+                  flush=True)
+            retry_stream_at = time.monotonic() + 3600
+            continue
+        time.sleep(60)
+
+
+def run_watch(url, thread, events, timeout, check, description, instructions):
+    if not thread:
+        print(json.dumps(wait_for_change(url, events, timeout, check)), flush=True)
+        return
+    bb = shutil.which(os.environ.get("BB_CLI") or "bb")
+    if not bb:
+        raise OSError("bb CLI unavailable for watch notifications")
+    print(f"Watching {description}", flush=True)
+    try:
+        pr = wait_for_change(url, events, timeout, check)
+        message = f"{description}: {pr['state']} at {pr['headRefOid']}. {instructions}"
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(str(error), file=sys.stderr, flush=True)
+        message = f"{description} stopped on a read error. Check GitHub access and the watch terminal."
+    # Queue once so a change during the review handoff waits for that turn to finish.
+    subprocess.run([bb, "thread", "tell", thread, "--mode", "queue",
+                    "--message-file", "-"], input=message, text=True, check=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("url")
+    parser.add_argument("reviewed_sha")
+    parser.add_argument("--notify-thread", metavar="THREAD_ID")
+    args = parser.parse_args()
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        run_watch(
+            args.url, args.notify_thread, EVENTS, "1h",
+            lambda: changed_state(args.url, args.reviewed_sha),
+            f"PR watch for {args.url}, last reviewed {args.reviewed_sha}",
+            "Verify the current PR state and honor the thread's latest watch and posting instructions. "
+            f"For the watch procedure use {Path(__file__).resolve().parents[1] / 'SKILL.md'}.",
+        )
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

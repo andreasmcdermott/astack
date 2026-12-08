@@ -1,6 +1,6 @@
 ---
 name: pr
-description: Review a GitHub pull request identified by number or URL and return verified, actionable findings. Use when the user invokes /pr, such as /pr 123 or /pr https://github.com/owner/repo/pull/123, or asks to review a specific PR by ID or link. Do not use for creating a PR, writing its description, reviewing only local changes, or implementing review feedback.
+description: Review a GitHub pull request identified by number or URL and return verified, actionable findings. Use when the user invokes /pr, such as /pr 123, /pr 123 --watch, or /pr https://github.com/owner/repo/pull/123, or asks to review a specific PR by ID or link. Do not use for creating a PR, writing its description, reviewing only local changes, or implementing review feedback.
 ---
 
 # Review a pull request
@@ -10,6 +10,10 @@ authorizes investigation and a report here. Posting to GitHub, submitting an
 approval or request for changes, editing code, and creating follow-up issues need
 an explicit user request. Carry forward authorization already given in the
 conversation; do not ask again.
+
+Use `--watch` or a request to monitor new commits to keep reviewing the same PR
+in this thread. Posting permission applies to follow-up findings when the user
+asks to post during the watch. A request to watch alone keeps reports here.
 
 ## Name a new bb thread
 
@@ -150,8 +154,38 @@ text, and confirm the resulting review URL. Do not publish an empty review unles
 the user requested a clean-review summary or an explicit review action.
 
 If the user requested fixes or follow-up issues, carry out that scope after the
-review, following the repository and relevant workflow skills. Otherwise finish
-with the report; do not turn findings into unrequested changes or tickets.
+review, following the repository and relevant workflow skills. Otherwise deliver
+the report; do not turn findings into unrequested changes or tickets.
+
+## Watch for new commits
+
+After each review in BB watch mode, start one thread-scoped terminal for the
+accepted PR. Use the absolute path to this skill's helper, the resolved PR URL,
+and the full SHA actually reviewed:
+
+```sh
+bb terminal create --thread "$BB_THREAD_ID" --title "PR watch $pr_url" -- \
+  python3 "$skill_dir/scripts/wait_for_update.py" "$pr_url" "$reviewed_sha" \
+  --notify-thread "$BB_THREAD_ID"
+```
+
+Confirm startup once from terminal output. Deliver the report with its reviewed
+SHA and end the agent turn. The terminal waits independently, polls GitHub once
+per minute if Event Streams are unavailable, and queues one message back to
+this thread on a changed head, closure, or error. Let that message resume the
+review. If a launch result is uncertain, check this thread's terminals for the
+same watch before starting another. On cancellation, close the watch terminal
+and disregard any late notification. Outside BB, run the helper with the URL
+and reviewed SHA to receive the changed state as JSON.
+
+On CLOSED or MERGED, end the watch. On a changed open head, refresh the PR
+metadata and discussion. Review the changes since the last reviewed SHA and
+recheck previous findings against the latest code. If the base changed or the
+old head is no longer an ancestor, review the current merge-base-to-head diff.
+Apply the usual head check before delivery. Report which previous findings
+were fixed or still apply, and post new findings only within the user's posting
+scope. If several commits arrived, review the latest head once. Arm the next
+watch with the SHA actually reviewed, including after a clean pass.
 
 ## Completion
 
