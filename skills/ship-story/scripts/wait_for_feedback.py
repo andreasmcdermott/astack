@@ -1,43 +1,16 @@
 """Wait for new or edited PR feedback and save one batch for the shipping thread."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import signal
 import subprocess
 import sys
-from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pr" / "scripts"))
-from wait_for_update import read_json, read_state, run_watch
+from wait_for_update import feedback_items, read_state, run_watch
 
 EVENTS = "com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1"
-
-
-def feedback_items(url):
-    resource = urlsplit(url)
-    owner, repo, _, number = resource.path.strip("/").split("/")
-    endpoints = {
-        "review": f"pulls/{number}/reviews",
-        "inline": f"pulls/{number}/comments",
-        "comment": f"issues/{number}/comments",
-    }
-    for kind, endpoint in endpoints.items():
-        pages = read_json([
-            "gh", "api", "--hostname", resource.hostname, "--paginate", "--slurp",
-            f"repos/{owner}/{repo}/{endpoint}?per_page=100",
-        ], timeout=180)
-        for page in pages:
-            for item in page:
-                body = item.get("body") or ""
-                state = item.get("state", "")
-                if kind == "review" and (state in {"PENDING", "DISMISSED"}
-                                         or (not body.strip() and state != "CHANGES_REQUESTED")):
-                    continue
-                key = f"{kind}/{item['id']}"
-                revision = hashlib.sha256(json.dumps([body, state]).encode()).hexdigest()
-                yield key, revision, {"id": key, "url": item["html_url"], "body": body, "state": state}
 
 
 def load_batch(path, url):

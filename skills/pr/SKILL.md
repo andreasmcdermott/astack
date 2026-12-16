@@ -11,9 +11,10 @@ approval or request for changes, editing code, and creating follow-up issues nee
 an explicit user request. Carry forward authorization already given in the
 conversation; do not ask again.
 
-Use `--watch` or a request to monitor new commits to keep reviewing the same PR
-in this thread. Posting permission applies to follow-up findings when the user
-asks to post during the watch. A request to watch alone keeps reports here.
+Use `--watch` or a request to monitor the PR to keep reviewing commits and
+discussion in this thread. Otherwise re-review when the user asks, even if
+the head SHA is unchanged. Posting permission applies to follow-up findings
+when the user asks to post during the watch. Watching alone keeps reports here.
 
 ## Name a new bb thread
 
@@ -33,16 +34,17 @@ arguments, or messages containing additional instructions.
    number, resolve the repository from the current bb project and Git remotes.
    Use `gh repo view --json nameWithOwner,url` when available. If the repository
    cannot be resolved unambiguously, ask for the repository or PR URL. Do not
-   search unrelated repositories for a matching number. With no argument, use
-   the current branch's PR only if it resolves unambiguously; otherwise ask for
-   a number or URL.
-3. Read PR metadata, description, changed files, checks, and existing review
-   discussion through `gh` or an available GitHub connector. For example:
+   search unrelated repositories for a matching number. For a re-review, reuse
+   this thread's PR unless the user specifies another. Otherwise, with no
+   argument, use the current branch's PR only if unambiguous or ask for a URL.
+3. In watch mode, take the [discussion snapshot](#watch-for-new-commits-and-discussion)
+   before reading discussion on every pass. Read PR metadata, description,
+   changed files, checks and discussion through `gh` or a GitHub connector.
 
    ```sh
-   gh pr view <number> --repo <owner/repo> --json number,url,title,body,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,files,statusCheckRollup
+   gh pr view <number> --repo <owner/repo> --json number,url,title,author,body,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,files,statusCheckRollup
    gh pr diff <number> --repo <owner/repo>
-   gh pr view <number> --repo <owner/repo> --comments
+   gh api --paginate repos/<owner>/<repo>/issues/<number>/comments
    gh api --paginate repos/<owner>/<repo>/pulls/<number>/comments
    gh api --paginate repos/<owner>/<repo>/pulls/<number>/reviews
    ```
@@ -105,9 +107,8 @@ commands merely to review a PR.
 
 Drop style nits, speculative concerns, duplicates, and issues disproved by code.
 Keep unresolved suspicions as material review gaps only when useful; do not
-present them as verified defects. Existing discussion can explain intent or
-show that a defect was fixed. Include still-valid defects in the local report
-and link prior discussion when present.
+present them as verified defects. Apply the rules below to findings already
+discussed on the PR and link the relevant discussion.
 
 ## Decide what should block merge
 
@@ -128,6 +129,42 @@ reachable failure alone does not justify blocking merge.
 
 If the PR worsens an existing bug, assess the added risk separately from the
 broader repair.
+
+## Reassess prior findings
+
+On a manual re-review or a watch update, refresh the PR head, base, conversation,
+submitted reviews and inline replies. Match each response to the original
+finding, including findings from this thread. Review new commits since the last
+reviewed SHA together. If the base changed, history diverged or the previous
+review is unavailable, review the full current diff. On the same SHA, check
+the affected findings and any new evidence directly.
+
+Recheck each prior finding against the current code and reassess its merge
+decision. Count a fix, accepted pushback or verified deferral as addressed
+for this PR. Only a fix means the code changed to correct the defect.
+
+- **Fixed** when the code now prevents the failure.
+- **Pushback accepted** when the author's explanation checks out against the
+  code, tests or requirements, or the remaining risk is safe to ignore.
+- **Deferred** when the author has moved the fix to a follow-up story and
+  merging now is safe. Check that the story covers this failure and link it.
+- **Open** when the concern still applies and the response is missing or falls short.
+  Explain the remaining risk and what would settle it.
+
+For serious or blocking findings, independently verify why merging is safe.
+A disagreement, resolved thread or promise of a later fix is insufficient.
+For example, if relying on a feature flag, verify that the flag guards all
+affected paths, check who can reach them today, and confirm an existing story
+requires the fix before rollout. Consider other evidence on its merits, such
+as an enforced invariant that rules out the trigger. If key evidence is
+missing or accepting residual risk needs judgment, keep the finding open,
+summarize the evidence and uncertainty, and ask the user here before accepting
+the resolution. Withhold approval while the decision is pending.
+
+Briefly report changed outcomes with evidence and links. Keep addressed items
+out of actionable findings and avoid reposting them. Reopen them if later
+changes invalidate the rationale. These decisions alone grant no permission
+to resolve GitHub threads or create tickets.
 
 ## Deliver and handle findings
 
@@ -180,36 +217,41 @@ If the user requested fixes or follow-up issues, carry out that scope after the
 review, following the repository and relevant workflow skills. Otherwise deliver
 the report; do not turn findings into unrequested changes or tickets.
 
-## Watch for new commits
+## Watch for new commits and discussion
 
-After each review in BB watch mode, start one thread-scoped terminal for the
-accepted PR. Use the absolute path to this skill's helper, the resolved PR URL,
-and the full SHA actually reviewed:
+Before reading the discussion on each pass, including the first, run this
+skill's helper with the canonical PR URL. Save its output as
+`reviewed_discussion` for that pass. Capturing it after the review could
+silently skip replies that arrived while reviewing.
+
+```sh
+python3 "$skill_dir/scripts/wait_for_update.py" "$pr_url" --snapshot
+```
+
+After reviewing an open PR in BB, start one thread-scoped terminal with the
+absolute skill directory, the full SHA actually reviewed and that snapshot.
 
 ```sh
 bb terminal create --thread "$BB_THREAD_ID" --title "PR watch $pr_url" -- \
   python3 "$skill_dir/scripts/wait_for_update.py" "$pr_url" "$reviewed_sha" \
-  --notify-thread "$BB_THREAD_ID"
+  --reviewed-discussion "$reviewed_discussion" --notify-thread "$BB_THREAD_ID"
 ```
 
-Confirm startup once from terminal output. Deliver the report with its reviewed
-SHA and end the agent turn. The terminal waits independently, polls GitHub once
-per minute if Event Streams are unavailable, and queues one message back to
-this thread on a changed head, closure, or error. Let that message resume the
-review. If a launch result is uncertain, check this thread's terminals for the
-same watch before starting another. On cancellation, close the watch terminal
-and disregard any late notification. Outside BB, run the helper with the URL
-and reviewed SHA to receive the changed state as JSON.
+Confirm startup once, deliver the report and end the turn. The helper listens
+for pushes, submitted reviews and state changes. It checks for new or edited
+comments and inline replies every five minutes even on a quiet stream, or
+every minute when streaming is unavailable. It queues one notification on
+change, closure or error. Outside BB, run the same Python command without
+`--notify-thread` to receive the changed state as JSON.
 
-On CLOSED or MERGED, end the watch. On a changed open head, refresh the PR
-metadata and discussion. Review the changes since the last reviewed SHA and
-recheck previous findings against the latest code. If the base changed or the
-old head is no longer an ancestor, review the current merge-base-to-head diff.
-Apply the usual head check before delivery. Report which previous findings
-were fixed or still apply. Reassess the merge decision for each remaining
-finding. Post new findings only within the user's posting
-scope. If several commits arrived, review the latest head once. Arm the next
-watch with the SHA actually reviewed, including after a clean pass.
+On notification, verify the current state. Stop on CLOSED or MERGED. On a
+read error, check access and recover from the last reviewed snapshot. For an
+open PR, follow “Reassess prior findings” even when only discussion changed.
+Apply the usual head and posting checks. If only our own review or unrelated
+comments arrived, skip the repeat report and GitHub submission. Rearm after
+every pass, including clean or silent passes, using that pass's SHA and
+snapshot. Check for an existing watch before retrying an uncertain launch.
+On cancellation, close the terminal and disregard late notifications.
 
 ## Completion
 

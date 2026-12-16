@@ -1,6 +1,7 @@
-"""Wait for an open PR to change head or close. Print its current state as JSON."""
+"""Wait for a PR push, discussion change or closure. Print its current state as JSON."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -9,8 +10,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
-EVENTS = "com.github.pull_request.head.changed.v1,com.github.pull_request.state.changed.v1"
+EVENTS = ("com.github.pull_request.head.changed.v1,com.github.pull_request.state.changed.v1,"
+          "com.github.pull_request.review.submitted.v1")
 
 
 def read_json(command, timeout=45):
@@ -38,10 +41,50 @@ def read_state(url):
     return pr
 
 
-def changed_state(url, reviewed_sha):
-    pr = read_state(url)
-    if pr["state"] != "OPEN" or pr["headRefOid"] != reviewed_sha:
-        return pr
+def feedback_items(url):
+    resource = urlsplit(url)
+    owner, repo, _, number = resource.path.strip("/").split("/")
+    endpoints = {
+        "review": f"pulls/{number}/reviews",
+        "inline": f"pulls/{number}/comments",
+        "comment": f"issues/{number}/comments",
+    }
+    for kind, endpoint in endpoints.items():
+        pages = read_json([
+            "gh", "api", "--hostname", resource.hostname, "--paginate", "--slurp",
+            f"repos/{owner}/{repo}/{endpoint}?per_page=100",
+        ], timeout=180)
+        for page in pages:
+            for item in page:
+                body = item.get("body") or ""
+                state = item.get("state", "")
+                if kind == "review" and (state in {"PENDING", "DISMISSED"}
+                                         or (not body.strip() and state != "CHANGES_REQUESTED")):
+                    continue
+                key = f"{kind}/{item['id']}"
+                revision = hashlib.sha256(json.dumps([body, state]).encode()).hexdigest()
+                yield key, revision, {"id": key, "url": item["html_url"], "body": body, "state": state}
+
+
+def discussion_snapshot(url):
+    versions = {key: revision for key, revision, _ in feedback_items(url)}
+    return hashlib.sha256(json.dumps(versions, sort_keys=True).encode()).hexdigest()
+
+
+def make_check(url, reviewed_sha, reviewed_discussion=None):
+    def check():
+        nonlocal reviewed_discussion
+        pr = read_state(url)
+        if pr["state"] != "OPEN" or pr["headRefOid"] != reviewed_sha:
+            return pr
+        current = discussion_snapshot(url)
+        if reviewed_discussion is None:
+            # Older callers only supply the SHA. Watch from the first read.
+            reviewed_discussion = current
+        elif current != reviewed_discussion:
+            return pr
+
+    return check
 
 
 def listen(url, events, timeout, check):
@@ -105,16 +148,26 @@ def run_watch(url, thread, events, timeout, check, description, instructions):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url")
-    parser.add_argument("reviewed_sha")
+    parser.add_argument("reviewed_sha", nargs="?")
+    parser.add_argument("--snapshot", action="store_true", help="print the discussion digest and exit")
+    parser.add_argument("--reviewed-discussion", help="digest captured before reading the discussion")
     parser.add_argument("--notify-thread", metavar="THREAD_ID")
     args = parser.parse_args()
+    if args.snapshot and (args.reviewed_sha or args.reviewed_discussion or args.notify_thread):
+        parser.error("--snapshot takes only the PR URL")
+    if not args.snapshot and not args.reviewed_sha:
+        parser.error("provide the reviewed SHA or --snapshot")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
+        if args.snapshot:
+            print(discussion_snapshot(args.url))
+            sys.exit(0)
+        # Ordinary comments have no stream event. Reconcile even on an idle stream.
         run_watch(
-            args.url, args.notify_thread, EVENTS, "1h",
-            lambda: changed_state(args.url, args.reviewed_sha),
+            args.url, args.notify_thread, EVENTS, "5m",
+            make_check(args.url, args.reviewed_sha, args.reviewed_discussion),
             f"PR watch for {args.url}, last reviewed {args.reviewed_sha}",
-            "Verify the current PR state and honor the thread's latest watch and posting instructions. "
+            "Recheck discussion even on the same SHA. Honor the thread's latest watch and posting instructions. "
             f"For the watch procedure use {Path(__file__).resolve().parents[1] / 'SKILL.md'}.",
         )
     except KeyboardInterrupt:
