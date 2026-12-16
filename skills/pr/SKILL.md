@@ -109,19 +109,41 @@ present them as verified defects. Existing discussion can explain intent or
 show that a defect was fixed. Include still-valid defects in the local report
 and link prior discussion when present.
 
+## Decide what should block merge
+
+For each verified defect, weigh how likely the trigger is in real use against
+the consequences if it occurs. Use evidence such as defaults, required timing,
+affected users, and ease of recovery. Say when frequency is unknown. A
+reachable failure alone does not justify blocking merge.
+
+- **Blocking** — Fix before merge. Use for unmet acceptance criteria or a
+  regression whose risk warrants delaying the PR. Even a rare race can block
+  merge if it irreversibly loses user data.
+- **Non-blocking — defer to a future story** — The issue is worth fixing but
+  can wait. Generally defer incidental pre-existing bugs. A new regression
+  can also wait when the trigger is genuinely unlikely or the effect is minor,
+  such as having to retry an uncommon operation.
+- **Non-blocking — safe to ignore** — The effect is negligible and no follow-up
+  is warranted, such as a brief flicker that resolves without user action.
+
+If the PR worsens an existing bug, assess the added risk separately from the
+broader repair.
+
 ## Deliver and handle findings
 
-Lead with verified findings, ordered by severity. Each finding includes:
+Lead with verified findings, ordered by severity. If all findings are
+non-blocking, say so explicitly. Each finding includes:
 
-- A short title with priority: P0 for a universal critical failure requiring
-  immediate action, P1 for a serious failure to fix before merge, P2 for a
-  substantive defect to fix, or P3 for a lower-impact actionable defect.
+- A short title with the merge decision above and a priority. Use P0 for a
+  universal critical failure requiring immediate action, P1 for a serious
+  failure to fix before merge, P2 for a substantive defect, or P3 for a
+  lower-impact defect.
 - A precise file and the smallest useful line range at the reviewed commit.
   Prefer a GitHub permalink containing the full head SHA. Anchor inline comments
   to a changed line when publishing.
-- The triggering input or state, observed or traced failure, and user impact.
-- Supporting code or test evidence and a concise correction or regression-test
-  direction. State conditions explicitly rather than overstating scope.
+- The trigger, traced or observed failure, and supporting code or test evidence.
+  Explain briefly how likelihood and impact justify the decision. Suggest a
+  correction or regression test when a fix is warranted.
 
 After findings, briefly give the PR link and reviewed SHA, checks actually run
 and their results, and material coverage gaps. Distinguish CI status from tests
@@ -139,8 +161,9 @@ publish the verified findings without another permission round. Re-read current
 discussion to avoid duplicate comments, verify line anchors and the current head,
 and submit the findings together as one review. Use one inline comment per
 distinct finding, anchored to the smallest useful changed line range. Include
-the priority, failure conditions, impact, and correction direction in that
-comment. Add a short review summary only when it provides useful context; do not
+the priority, merge decision, trigger, likelihood and impact rationale, and
+any recommended fix in each inline or review-body finding.
+Add a short review summary only when it provides useful context; do not
 repeat all inline findings in the summary. Put findings without a suitable code
 location in the review body as separate points with precise file or symbol
 references. Do not force an unrelated line anchor.
@@ -183,7 +206,8 @@ metadata and discussion. Review the changes since the last reviewed SHA and
 recheck previous findings against the latest code. If the base changed or the
 old head is no longer an ancestor, review the current merge-base-to-head diff.
 Apply the usual head check before delivery. Report which previous findings
-were fixed or still apply, and post new findings only within the user's posting
+were fixed or still apply. Reassess the merge decision for each remaining
+finding. Post new findings only within the user's posting
 scope. If several commits arrived, review the latest head once. Arm the next
 watch with the SHA actually reviewed, including after a clean pass.
 
@@ -192,5 +216,5 @@ watch with the SHA actually reviewed, including after a clean pass.
 The review is complete when the target commits are known, all four axes have
 been examined, the premise result is stated as verified, assumed, or disputed
 with what was checked, each reported defect has a reachable failure and precise
-location, validation and gaps are stated, and findings were delivered where
-authorized.
+location, each merge decision is justified by likelihood and impact, validation
+and gaps are stated, and findings were delivered where authorized.
