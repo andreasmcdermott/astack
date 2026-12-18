@@ -106,7 +106,11 @@ scripts. Do not run deployment, production access, or credential-requiring
 commands merely to review a PR.
 
 Drop style nits, speculative concerns, duplicates, and issues disproved by code.
-Keep unresolved suspicions as material review gaps only when useful; do not
+Also drop issues that an automated check on the PR already reports, such as a
+failing lint, type-check, test, or betterer job: the author already sees the
+red check. List those check failures with the CI status in the local report
+instead of posting them. Post a finding only when the defect gets past the
+checks. Keep unresolved suspicions as material review gaps only when useful; do not
 present them as verified defects. Apply the rules below to findings already
 discussed on the PR and link the relevant discussion.
 
